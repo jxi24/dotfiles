@@ -105,7 +105,7 @@ One-time setup on the cluster, after installing Neovim into `~/.local/bin`:
 git clone https://github.com/jxi24/dotfiles ~/.dotfiles
 ln -s ~/.dotfiles/nvim/.config/nvim ~/.config/nvim
 mkdir -p ~/.config/tmux && ln -s ~/.dotfiles/tmux/.config/tmux/remote.conf ~/.config/tmux/tmux.conf
-ln -s ~/.dotfiles/hpc/achilles-submit ~/.dotfiles/hpc/run-notebook ~/.local/bin/
+ln -s ~/.dotfiles/hpc/{achilles,resbos}-{build,submit} ~/.dotfiles/hpc/run-notebook ~/.local/bin/
 mkdir -p ~/.config/matplotlib && ln -s ~/.dotfiles/matplotlib/.config/matplotlib/stylelib ~/.config/matplotlib/
 echo '[ -f ~/.dotfiles/hpc/bashrc.sh ] && . ~/.dotfiles/hpc/bashrc.sh' >> ~/.bashrc
 nvim --headless "+Lazy! sync" +qa
@@ -160,6 +160,32 @@ achilles-submit -n 20 -a 'run-notebook ~/analysis/my-analysis.ipynb' run.yml
 ```
 
 The executed notebook, outputs included, comes home with the plots.
+
+### ResBos2 runs
+
+From a local ResBos2 worktree (`~/Documents/Projects/ResBos2/resbos2/<branch>`),
+the same command sends a run:
+
+```bash
+icer-submit -n 64 -k 'histograms *.txt' wplus.config
+```
+
+The first time, it clones ResBos2 into `~/ResBos2` on the cluster (`.bare` plus
+worktrees), and `resbos-build` installs Hoppet into `~/hepsoft/hoppet-2.1.0`.
+Builds use MPI (`USE-MPI=ON`) and run as SLURM jobs. A run is one MPI job of
+`-n` ranks (default 32) that shares the grid generation and VEGAS, in
+`$SCRATCH/resbos/<date>-<config>/` with the config as `resbos.config`,
+`provenance.txt`, `changes.patch` and `logs/`. If LHAPDF can't find the
+config's PDF set, it's installed into `~/.local/share/LHAPDF` first.
+
+What comes home depends on the job: `-k` lists the files or folders to copy
+(`-k all` for everything); by default it's everything except LHE files and the
+`Grids/` and `ConvGrids/` caches. `-g <run id>` starts from an earlier run's
+grids, so a run with the same settings skips generating them. `-a CMD` runs an
+analysis afterwards. When the run's last job succeeds, `slurm-watch` copies the
+run to `~/Documents/Projects/ResBos2/Runs/<run id>/` (`icer-fetch-run
+resbos/<run id>` by hand) and notes it under the ResBos project.
+`resbos-submit -h` lists the options.
 
 ICER's acceptable use rules count frequent squeue/sacct calls as overuse, so
 `slurm-watch` checks every 5 minutes while you have jobs and switches off once

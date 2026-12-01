@@ -1,0 +1,73 @@
+#!/bin/bash
+# Build the ResBos2 worktree you're in (with MPI) as a SLURM job, so compiling
+# doesn't run into the dev nodes' 2 CPU-hour limit. Prints the job id; the
+# job's output goes to build/build.log. Pass the id to resbos-submit -d to
+# start a run once the build succeeds.
+#
+#   resbos-build [-A account] [-c cpus (16)] [-t time (01:00:00)] [-m mem (16G)]
+#
+# The first time, Hoppet is built and installed into $HOPPET_ROOT (see
+# resbos-env.sh) on the dev node; it's small. CMake configures on the dev node
+# too, since CPM downloads dependencies then. A successful build records its
+# commit in build/.built-commit; when that matches HEAD and nothing has
+# changed, this prints "up-to-date" instead of a job id.
+
+set -euo pipefail
+account="" cpus=16 time=01:00:00 mem=16G
+while getopts "A:c:t:m:h" opt; do
+    case $opt in
+    A) account=$OPTARG ;; c) cpus=$OPTARG ;; t) time=$OPTARG ;; m) mem=$OPTARG ;;
+    *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    esac
+done
+
+worktree=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "Run this inside a ResBos2 worktree." >&2; exit 1; }
+build=$worktree/build
+head=$(git -C "$worktree" rev-parse HEAD)
+git -C "$worktree" diff --quiet HEAD || head+=-dirty
+if [[ -x $build/bin/resbos && $(cat "$build/.built-commit" 2>/dev/null) == "$head" ]]; then
+    echo up-to-date
+    exit 0
+fi
+
+set +eu # module scripts use unset variables and fail softly
+source ~/.dotfiles/hpc/resbos-env.sh >/dev/null 2>&1
+set -eu
+
+if ! compgen -G "$HOPPET_ROOT/share/hoppet/cmake/*onfig.cmake" >/dev/null; then
+    src=$HOME/hepsoft/src/hoppet-$HOPPET_VERSION
+    log=$HOME/hepsoft/hoppet-$HOPPET_VERSION-build.log
+    echo "Installing Hoppet $HOPPET_VERSION into $HOPPET_ROOT (log: $log)" >&2
+    mkdir -p "$(dirname "$src")"
+    {
+        [[ -d $src ]] || git clone -q --depth 1 --branch "hoppet-$HOPPET_VERSION" https://github.com/hoppet-code/hoppet.git "$src"
+        cmake -S "$src" -B "$src/build" -DCMAKE_INSTALL_PREFIX="$HOPPET_ROOT" -DCMAKE_BUILD_TYPE=Release \
+            -DHOPPET_BUILD_EXAMPLES=OFF -DHOPPET_BUILD_BENCHMARK=OFF -DHOPPET_ENABLE_TESTING=OFF &&
+            cmake --build "$src/build" -j 4 && cmake --install "$src/build"
+    } >"$log" 2>&1 || { echo "Hoppet failed to build; see $log" >&2; exit 1; }
+fi
+
+if [[ ! -f $build/CMakeCache.txt ]]; then
+    echo "Configuring $worktree" >&2
+    mkdir -p "$build"
+    cmake -S "$worktree" -B "$build" -DCMAKE_BUILD_TYPE=Release -DUSE-MPI=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 >"$build/configure.log" 2>&1 ||
+        { echo "CMake failed; see $build/configure.log" >&2; rm -f "$build/CMakeCache.txt"; exit 1; }
+fi
+
+[[ -n $account ]] || account=$(~/.dotfiles/hpc/pick-account)
+args=(--parsable --comment=log=no --job-name="build-rb-$(basename "$worktree")" --time="$time" --cpus-per-task="$cpus"
+      --mem="$mem" --output="$build/build.log")
+[[ -n $account ]] && args+=(--account="$account")
+
+job=$(sbatch "${args[@]}" <<EOF
+#!/bin/bash -l
+set -e
+source ~/.dotfiles/hpc/resbos-env.sh
+rm -f "$build/.built-commit"
+cmake --build "$build" -j "\$SLURM_CPUS_PER_TASK" --target resbos
+echo "$head" > "$build/.built-commit"
+EOF
+)
+~/.dotfiles/hpc/slurm-wake
+echo "$job"

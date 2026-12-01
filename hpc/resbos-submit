@@ -1,0 +1,179 @@
+#!/bin/bash
+# Submit a ResBos2 run on the ICER cluster as one MPI job (N ranks share the
+# grid generation and the VEGAS integration), plus an optional analysis job
+# that starts when it succeeds. Run it from inside a ResBos2 worktree that has
+# been built with resbos-build.
+#
+#   resbos-submit [options] <config>
+#     -n N        MPI ranks (default 32)
+#     -c N        threads per rank; overrides nThreads in the config
+#     -t TIME     time limit (default 04:00:00)
+#     -m MEM      memory per CPU (default 2G)
+#     -s SEED     seed (default: iSeed from the config)
+#     -g RUN      start from the Grids/ and ConvGrids/ of an earlier run (its id),
+#                 so grids made with the same settings aren't generated again
+#     -k GLOBS    what comes home to the laptop, e.g. '*.txt histograms' or 'all'
+#                 (default: everything but LHE files and the grids)
+#     -a CMD      analysis command, run in the run directory afterwards
+#     -A ACCOUNT  SLURM account. Without it you are asked when you have several.
+#     -p PART     partition (default: let SLURM choose)
+#     -d JOB      start only after job JOB succeeds, e.g. the id resbos-build printed
+#     -P PROJECT  the GTD project the run is noted under (default ResBos)
+#
+# Each run gets $SCRATCH/resbos/<date>-<config>/, with the config as
+# resbos.config, provenance.txt (commit, options), changes.patch (uncommitted
+# changes) and logs/. The config's PDF set is installed into
+# ~/.local/share/LHAPDF first if LHAPDF can't find it. When the run's last job
+# succeeds, the laptop's slurm-watch copies what -k chose to
+# ~/Documents/Projects/ResBos2/Runs/<run id>/ (icer-fetch-run).
+
+set -euo pipefail
+
+ranks=32 threads="" time=04:00:00 mem=2G seed="" grids="" keep="" analysis="" account="" partition="" after="" project=ResBos
+while getopts "n:c:t:m:s:g:k:a:A:p:d:P:h" opt; do
+    case $opt in
+    n) ranks=$OPTARG ;;
+    c) threads=$OPTARG ;;
+    t) time=$OPTARG ;;
+    m) mem=$OPTARG ;;
+    s) seed=$OPTARG ;;
+    g) grids=$OPTARG ;;
+    k) keep=$OPTARG ;;
+    a) analysis=$OPTARG ;;
+    A) account=$OPTARG ;;
+    p) partition=$OPTARG ;;
+    d) after=$OPTARG ;;
+    P) project=$OPTARG ;;
+    *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    esac
+done
+shift $((OPTIND - 1))
+config=${1:?usage: resbos-submit [options] <config>   (-h for help)}
+[[ -f $config ]] || { echo "No config at $config"; exit 1; }
+config=$(realpath "$config")
+
+worktree=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "Run this inside a ResBos2 worktree."; exit 1; }
+binary=$worktree/build/bin/resbos
+[[ -x $binary || -n $after ]] || { echo "No build at $binary. Run resbos-build first."; exit 1; }
+[[ -n ${SCRATCH:-} ]] || { echo "\$SCRATCH isn't set."; exit 1; }
+runs=$SCRATCH/resbos
+
+if [[ -n $grids ]]; then
+    [[ -d $runs/$grids/Grids || -d $runs/$grids/ConvGrids ]] || { echo "No grids in $runs/$grids"; exit 1; }
+fi
+
+# The PDF set: install it if LHAPDF can't find it (dev nodes are online, compute nodes may not be).
+pdf=$(sed -nE 's/^[[:space:]]*PDF[[:space:]]*=[[:space:]]*([^[:space:]#]+).*/\1/p' "$config" | head -1)
+if [[ -n $pdf ]]; then
+    set +eu
+    source ~/.dotfiles/hpc/resbos-env.sh >/dev/null 2>&1
+    set -eu
+    found=false
+    IFS=: read -ra dirs <<<"$LHAPDF_DATA_PATH"
+    for d in "${dirs[@]}"; do [[ -n $d && -f $d/$pdf/$pdf.info ]] && found=true; done
+    if ! $found; then
+        echo "Installing the PDF set $pdf into ~/.local/share/LHAPDF"
+        mkdir -p ~/.local/share/LHAPDF
+        lhapdf --listdir="$HOME/.local/share/LHAPDF" update >/dev/null 2>&1 || true
+        lhapdf --listdir="$HOME/.local/share/LHAPDF" --pdfdir="$HOME/.local/share/LHAPDF" install "$pdf" ||
+            { echo "Couldn't install the PDF set $pdf"; exit 1; }
+    fi
+fi
+
+[[ -n $account ]] || account=$(~/.dotfiles/hpc/pick-account)
+
+name=$(basename "$config")
+run_id=$(date +%Y%m%d-%H%M%S)-${name%.*}
+run=$runs/$run_id
+mkdir -p "$run/logs"
+cp "$config" "$run/resbos.config"
+if [[ -n $grids ]]; then
+    for g in Grids ConvGrids; do
+        [[ -d $runs/$grids/$g ]] && cp -r "$runs/$grids/$g" "$run/"
+    done
+fi
+
+{
+    echo "config:   $config"
+    echo "worktree: $worktree"
+    echo "commit:   $(git -C "$worktree" rev-parse HEAD)"
+    git -C "$worktree" diff --quiet HEAD || echo "changes:  uncommitted changes, saved in changes.patch"
+    if [[ -n $after ]]; then
+        echo "binary:   $binary (built by job $after)"
+    else
+        echo "binary:   $binary (built $(date -r "$binary" '+%F %T'))"
+    fi
+    echo "mpi:      $ranks ranks x ${threads:-config nThreads} threads, seed ${seed:-from the config}, account ${account:-default}"
+    if [[ -n $grids ]]; then echo "grids:    from run $grids"; else echo "grids:    generated"; fi
+    echo "analysis: ${analysis:-none}"
+    echo "project:  $project"
+} >"$run/provenance.txt"
+git -C "$worktree" diff --quiet HEAD || git -C "$worktree" diff HEAD >"$run/changes.patch"
+
+# What the laptop copies home: rsync filter rules, read by icer-fetch-run.
+{
+    echo "+ /provenance.txt"
+    echo "+ /resbos.config"
+    echo "+ /changes.patch"
+    echo "+ /fetch.rules"
+    echo "+ /logs/***"
+    case $keep in
+    "")
+        echo "- /Grids/"
+        echo "- /ConvGrids/"
+        echo "- *.lhe"
+        echo "- *.lhe.gz"
+        echo "+ *"
+        ;;
+    all) echo "+ *" ;;
+    *)
+        read -ra globs <<<"$keep"
+        for g in "${globs[@]}"; do
+            echo "+ /${g#/}"
+            echo "+ /${g#/}/***"
+        done
+        echo "+ */"
+        echo "- *"
+        ;;
+    esac
+} >"$run/fetch.rules"
+
+# The laptop's slurm-watch notes the run's last job under its project and
+# copies the run home (fetch=); the job before an analysis says log=no.
+common=(--parsable --time="$time" --kill-on-invalid-dep=yes)
+[[ -n $account ]] && common+=(--account="$account")
+[[ -n $partition ]] && common+=(--partition="$partition")
+last="project=$project;fetch=resbos/$run_id"
+comment=$last
+[[ -n $analysis ]] && comment="project=$project;log=no"
+dep=()
+[[ -n $after ]] && dep=(--dependency="afterok:$after")
+
+main=$(sbatch "${common[@]}" "${dep[@]}" --job-name="rb-$run_id" --ntasks="$ranks" --cpus-per-task="${threads:-1}" \
+    --mem-per-cpu="$mem" --comment="$comment" \
+    --output="$run/logs/resbos.out" <<EOF
+#!/bin/bash -l
+source ~/.dotfiles/hpc/resbos-env.sh
+cd "$run"
+[[ -n "$after" ]] && echo "built:    \$(date -r "$binary" '+%F %T')" >> provenance.txt
+export OMP_NUM_THREADS=${threads:-1}
+srun "$binary" -i resbos.config ${threads:+-n $threads} ${seed:+-s $seed}
+EOF
+)
+echo "ResBos2:  job $main ($ranks ranks) -> $run"
+
+if [[ -n $analysis ]]; then
+    ana=$(sbatch "${common[@]}" --mem=4G --cpus-per-task=1 --comment="$last" --job-name="rba-$run_id" \
+        --dependency="afterok:$main" --output="$run/logs/analysis.out" <<EOF
+#!/bin/bash -l
+source ~/.dotfiles/hpc/resbos-env.sh
+cd "$run"
+export RUN_DIR="$run" RESBOS_PATH="$worktree"
+$analysis
+EOF
+)
+    echo "Analysis: job $ana, after ResBos2 succeeds"
+fi
+
+# Start the laptop's job watcher, if the icer connection is up.
+~/.dotfiles/hpc/slurm-wake

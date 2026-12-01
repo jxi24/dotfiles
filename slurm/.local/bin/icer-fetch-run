@@ -1,0 +1,26 @@
+#!/bin/bash
+# Copy a run's results from ICER scratch to the laptop, as the run's own
+# fetch.rules (rsync filter rules, written by resbos-submit -k) choose.
+#   icer-fetch-run resbos/<run id>     one run, e.g. resbos/20261125-101500-wplus
+# Runs land in ~/Documents/Projects/ResBos2/Runs/<run id> (ICER_RESBOS_RUNS_DIR).
+# Called by slurm-on-finish when a run's last job (comment fetch=...) completes.
+# Achilles runs have icer-fetch-plots.
+
+path=${1:?usage: icer-fetch-run <code>/<run id>}
+[[ $path =~ ^([a-z0-9]+)/([A-Za-z0-9._-]+)$ ]] || { echo "Not a run: $path"; exit 1; }
+code=${BASH_REMATCH[1]} id=${BASH_REMATCH[2]}
+case $code in
+resbos) dest=${ICER_RESBOS_RUNS_DIR:-$HOME/Documents/Projects/ResBos2/Runs} ;;
+*) echo "No local folder for $code runs."; exit 1 ;;
+esac
+
+# $SCRATCH is only set in a login shell on the cluster.
+scratch=$(ssh -n -o BatchMode=yes hpcc-dev 'bash -lc "echo \$SCRATCH"' 2>/dev/null | tail -1)
+[[ $scratch == /* ]] || { echo "Couldn't read \$SCRATCH on the cluster."; exit 1; }
+
+to=$dest/$id
+mkdir -p "$to"
+# The transfer gateway (hpcc-rsync) can see scratch; the login gateway can't.
+rsync -a "hpcc-rsync:$scratch/$path/fetch.rules" "$to/" || exit 1
+rsync -a --prune-empty-dirs --filter="merge $to/fetch.rules" "hpcc-rsync:$scratch/$path/" "$to/" || exit 1
+echo "Copied to $to"
