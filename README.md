@@ -79,6 +79,7 @@ The tmux leader is `Ctrl-a`.
 | `leader n`   | new worktree from a branch name, with the default cmake configure |
 | `leader N`   | new worktree from a GitHub issue or PR |
 | `leader t`   | new talk folder in `~/Documents/Talks`; with a date, also a "Prepare talk" GTD task |
+| `leader P`   | open an Overleaf paper from the Work vault's paper notes in nvim, in its own `paper-<Title>` session |
 | `leader g`   | GTD: what to work on now (`gtd.py now`, paged) |
 | `leader C`   | GTD: capture a line into today's Log (`done:`, `new:`, `wait:`, ...) |
 | `leader D`   | list worktrees by last commit and remove finished ones |

@@ -307,6 +307,28 @@ function M.open()
     end)
 end
 
+-- Connect straight to one project, with no project picker. The tmux leader P
+-- script (open-paper.sh) starts nvim with
+--   nvim -c 'lua require("paper_notes").connect_to("<project id>")'
+-- It runs overleaf.nvim's usual connect and answers its picker once with this
+-- id. If this account has no project with that id, the picker shows as usual.
+-- If login fails, the next connect in this nvim still goes to this project.
+function M.connect_to(id)
+    local project = require("overleaf.project")
+    local pick = project.select_project
+    project.select_project = function(cb)
+        project.select_project = pick
+        for _, p in ipairs(project._projects) do
+            if p.id == id then
+                return cb(p.id, p.name)
+            end
+        end
+        vim.notify("No Overleaf project " .. id .. " on this account; pick one", vim.log.levels.WARN)
+        pick(cb)
+    end
+    require("overleaf").connect()
+end
+
 function M.setup()
     vim.api.nvim_create_autocmd("User", {
         pattern = "OverleafConnected",
