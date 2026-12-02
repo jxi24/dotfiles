@@ -1,0 +1,13 @@
+#!/bin/bash
+# overleaf.nvim's pdf_viewer: open a PDF in Zathura unless a Zathura window
+# already shows it. Every <leader>Lb downloads the PDF to the same path, and
+# Zathura reloads a file when it changes, so the open window just updates.
+file=$(realpath -- "$1")
+for pid in $(pgrep -u "$USER" -x zathura); do
+    mapfile -d '' args <"/proc/$pid/cmdline" 2>/dev/null || continue
+    for a in "${args[@]:1}"; do
+        [[ $a == /* ]] || a=$(realpath -m -- "$(readlink "/proc/$pid/cwd")/$a")
+        [[ $a == "$file" ]] && exit 0
+    done
+done
+setsid zathura -- "$file" >/dev/null 2>&1 &

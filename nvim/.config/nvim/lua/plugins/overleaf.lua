@@ -12,6 +12,9 @@
 -- Login: the overleaf_session2 cookie from the browser (Zen: devtools,
 -- Storage, Cookies, www.overleaf.com), in ~/.config/overleaf/env as
 --   OVERLEAF_COOKIE=s%3A...
+-- The bridge sends this as the whole Cookie header, so it needs
+-- `overleaf_session2=` in front; the config below adds that when the line has
+-- only the value (what devtools shows), so either form works.
 -- That file is outside the dotfiles and readable only by you; the cookie is
 -- full access to the Overleaf account and lasts a few days.
 return {
@@ -38,10 +41,23 @@ return {
             -- Compiled PDFs and previewed files: a private folder rather than
             -- fixed names in the shared /tmp.
             pdf_dir = vim.fn.expand("~/.cache/overleaf"),
+            -- One Zathura window per PDF: later compiles reload it, not open another.
+            pdf_viewer = vim.fn.executable("zathura") == 1
+                and vim.fn.stdpath("config") .. "/bin/zathura-once" or nil,
             -- sync_dir stays unset: it mirrors every document to disk.
         },
         config = function(_, opts)
             require("overleaf").setup(opts)
+            local cfg = require("overleaf.config")
+            local load_cookie = cfg.load_cookie
+            cfg.load_cookie = function()
+                local c = load_cookie()
+                if c and not c:find("=", 1, true) then
+                    c = "overleaf_session2=" .. c
+                    cfg.get().cookie = c
+                end
+                return c
+            end
             require("paper_notes").setup()
         end,
         init = function()
