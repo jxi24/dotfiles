@@ -74,6 +74,7 @@ The tmux leader is `Ctrl-a`.
 
 | Key          | Action |
 |--------------|--------|
+| `leader ?`   | searchable list of these keys |
 | `leader s`   | project picker (sesh) |
 | `leader S`   | previous project |
 | `leader n`   | new worktree from a branch name, with the default cmake configure |
