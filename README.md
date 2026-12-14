@@ -16,6 +16,7 @@ directory is a package whose contents mirror `$HOME`.
 | `build`    | C++ build defaults: ccache shared across worktrees, Ninja memory caps, lld |
 | `matplotlib` | `slides` and `paper` plot styles (`plt.style.use("slides")`) |
 | `slurm`    | SLURM job notifications and queue viewer for the ICER cluster |
+| `hypr`     | screen-sharing portals under systemd, restarted with PipeWire; `reset-portals.sh` runs at Hyprland login (the rest of the Hyprland config is not in the repo) |
 | `hpc`      | used on the cluster itself (not stowed): shell setup, Achilles modules, job submission |
 | `wezterm`  | old terminal config, no longer used |
 
@@ -47,7 +48,7 @@ Existing build directories keep their generator; delete one to switch it.
    ```bash
    git clone https://github.com/jxi24/dotfiles ~/.dotfiles
    cd ~/.dotfiles
-   stow bash git nvim ghostty tmux sesh starship atuin slurm build matplotlib
+   stow bash git nvim ghostty tmux sesh starship atuin slurm build matplotlib hypr
    systemctl --user enable --now slurm-watch slurm-watch-wake.socket   # SLURM notifications
    ```
 
