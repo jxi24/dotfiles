@@ -108,7 +108,7 @@ One-time setup on the cluster, after installing Neovim into `~/.local/bin`:
 git clone https://github.com/jxi24/dotfiles ~/.dotfiles
 ln -s ~/.dotfiles/nvim/.config/nvim ~/.config/nvim
 mkdir -p ~/.config/tmux && ln -s ~/.dotfiles/tmux/.config/tmux/remote.conf ~/.config/tmux/tmux.conf
-ln -s ~/.dotfiles/hpc/{achilles,resbos}-{build,submit} ~/.dotfiles/hpc/run-notebook ~/.local/bin/
+ln -s ~/.dotfiles/hpc/{achilles,resbos}-{build,submit} ~/.dotfiles/hpc/{run-notebook,run-nuisance,nuisance-build,nuisance/merge-nuhepmc} ~/.local/bin/
 mkdir -p ~/.config/matplotlib && ln -s ~/.dotfiles/matplotlib/.config/matplotlib/stylelib ~/.config/matplotlib/
 echo '[ -f ~/.dotfiles/hpc/bashrc.sh ] && . ~/.dotfiles/hpc/bashrc.sh' >> ~/.bashrc
 nvim --headless "+Lazy! sync" +qa
@@ -163,6 +163,37 @@ achilles-submit -n 20 -a 'run-notebook ~/analysis/my-analysis.ipynb' run.yml
 ```
 
 The executed notebook, outputs included, comes home with the plots.
+
+### NUISANCE
+
+`run-nuisance` compares a run with data as its analysis step, so the results
+come home with the plots:
+
+```bash
+icer-submit -n 20 -a 'run-nuisance MicroBooNE_CC1Mu1p_XSec_1DDeltaPT_nu' run.yml  # NUISANCE 2 samples
+icer-submit -n 20 -a 'run-nuisance -p ~/analysis/compare.py' run.yml              # a pyNUISANCE (3) script
+icer-submit -n 20 -a '~/.dotfiles/hpc/nuisance/paper-cc0pi plots $EVENT_FILES' run.yml  # the CC0pi paper's inputs
+```
+
+NUISANCE reads a single event file and normalises to its last event, so the
+tasks' files are merged first, with the cross section recomputed over all of
+them. A single file that was joined without that is corrected too. To only
+merge a run's events, or repair a joined file:
+
+```bash
+icer-submit -n 20 -a 'merge-nuhepmc merged.hepmc $EVENT_FILES' run.yml
+merge-nuhepmc fixed.hepmc joined.hepmc
+```
+
+`run-nuisance -l [pattern]` lists samples;
+`-V ub` uses MicroBooNE's fork, which has samples that main doesn't.
+
+On the cluster, `nuisance-build [main|ub]` builds NUISANCE 2 and 3 as a SLURM
+job from the current commit of their branches (about 6 minutes) and
+`nuisance-build -n` says whether there's anything newer. Every build keeps its
+own folder in `~/hepsoft/nuisance`, named by its commits; `main` and `ub` link
+to the newest one that worked. `ub` includes the patches in
+`hpc/nuisance/patches-ub`.
 
 ### ResBos2 runs
 

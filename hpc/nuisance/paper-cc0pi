@@ -1,0 +1,21 @@
+#!/bin/bash
+# The ACHILLES inputs of the CC0pi paper's NUISANCE figures: the three
+# MicroBooNE samples, named as nuisplots/measurements.py looks them up
+# (the cluster's counterpart of run_achilles_nuisance.sh).
+#   paper-cc0pi <out dir> <events.hepmc>...
+# As a pipeline's analysis step: -a '~/.dotfiles/hpc/nuisance/paper-cc0pi plots $EVENT_FILES'
+# NUIS_MAX limits the events read, for a quick test.
+set -euo pipefail
+out=${1:?usage: paper-cc0pi <out dir> <events.hepmc>...}
+shift
+files=()
+for f; do files+=(-f "$f"); done
+delta_pt=MicroBooNE_BNB_NumuCC1p_2023_XSec_1DDeltaPT_nu
+p_proton=MicroBooNE_BNB_NumuCC0PiNp_2025_XSec_nu
+pp_angle=MicroBooNE_BNB_NumuCC0Pi2p_2022_XSec_1DCosPlPr_nu
+"$(dirname "$(realpath "$0")")/../run-nuisance" -V ub -o "$out" ${NUIS_MAX:+-n "$NUIS_MAX"} "${files[@]}" \
+    "$delta_pt" "$p_proton" "$pp_angle"
+cd "$out"
+mv "$delta_pt.root" ACHILLES_MicroBooNE_DeltaPT_cuts_2023_MicroBooNE.ROOT
+mv "$p_proton.root" ACHILLES_MicroBooNE_Pp_cuts_2025_MicroBooNE.ROOT
+mv "$pp_angle.root" MicroBooNE_ACHILLES_new_ppangle_nuis.ROOT

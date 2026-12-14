@@ -1,0 +1,76 @@
+#!/bin/bash -l
+# The SLURM job of nuisance-build; not run by hand.
+hpc=$1 root=$2 flavour=$3 name=$4 repo2=$5 sha2=$6 repo3=$7 sha3=$8 patches=${9:-}
+source "$hpc/nuisance-env.sh"
+set -eo pipefail
+prefix=$root/$name
+work=$SCRATCH/nuisance-build/$name
+mkdir -p "$work" "$prefix"
+export CPM_SOURCE_CACHE=$work/cpm
+jobs=${SLURM_CPUS_PER_TASK:-4}
+cd "$work"
+
+# The cluster's HepMC3 module is older than NUISANCE 3 asks for, and both have
+# to share one.
+git clone -q --depth 1 --branch 3.3.1 https://gitlab.cern.ch/hepmc/HepMC3.git
+cmake -S HepMC3 -B b-hepmc3 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix/hepmc3" \
+    -DHEPMC3_CXX_STANDARD=17 -DHEPMC3_ENABLE_ROOTIO=OFF -DHEPMC3_ENABLE_PROTOBUFIO=OFF -DHEPMC3_ENABLE_SEARCH=OFF \
+    -DHEPMC3_ENABLE_PYTHON=ON -DHEPMC3_PYTHON_VERSIONS=3.11 -DHEPMC3_Python_SITEARCH311="$prefix/hepmc3/python" \
+    -DHEPMC3_ENABLE_TEST=OFF -DHEPMC3_BUILD_EXAMPLES=OFF -DHEPMC3_INSTALL_INTERFACES=ON
+cmake --build b-hepmc3 -j "$jobs"
+cmake --install b-hepmc3 >/dev/null
+export CMAKE_PREFIX_PATH=$prefix/hepmc3:$CMAKE_PREFIX_PATH
+export LD_LIBRARY_PATH=$prefix/hepmc3/lib64:$prefix/hepmc3/lib:$LD_LIBRARY_PATH
+
+# NUISANCE's CMake helpers insist on ROOT's MathMore, which the cluster's ROOT
+# is built without and no NUISANCE code uses. Give it a copy that doesn't ask.
+git clone -q --depth 1 --branch stable https://github.com/NuHepMC/CMakeModules.git
+sed -i '/^ *MathMore$/d' CMakeModules/ROOT.cmake
+export NuHepMCModules_ROOT=$work/CMakeModules
+
+git clone -q "$repo2" nuisance2
+git -C nuisance2 checkout -q --detach "$sha2"
+applied=()
+if [[ -n $patches ]]; then
+    for p in "$patches"/*.patch; do
+        git -C nuisance2 apply --verbose "$p"
+        applied+=("$(basename "$p")")
+    done
+fi
+# NUISANCE 3 imports pyNuHepMC, which comes from the cpputils built here.
+deps=nuisance2/cmake/Modules/NUISANCEDependencies.cmake
+sed -i 's|OPTIONS "BUILTIN_HEPMC3 ON"|OPTIONS "NuHepMC_CPPUtils_PYTHON_ENABLED ON"|' "$deps"
+grep -q NuHepMC_CPPUtils_PYTHON_ENABLED "$deps"
+cmake -S nuisance2 -B b-nuisance2 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix/nuisance2" \
+    -DNuHepMC_ENABLED=ON -DNEUT_ENABLED=OFF -DGENIE_ENABLED=OFF -DNuWro_ENABLED=OFF -DT2KReWeight_ENABLED=OFF \
+    -DNIWGLegacy_ENABLED=OFF -DNOvARwgt_ENABLED=OFF -Dnusystematics_ENABLED=OFF
+cmake --build b-nuisance2 -j "$jobs"
+cmake --install b-nuisance2 >/dev/null
+# NUISANCE 3 finds the helpers in the NUISANCE 2 install, which leaves them out
+# when they come from NuHepMCModules_ROOT.
+mkdir -p "$prefix/nuisance2/cmake"
+cp CMakeModules/*.cmake "$prefix/nuisance2/cmake/"
+mkdir -p "$prefix/nuisance2/python/3.11"
+cp "$(find b-nuisance2 -name 'pyNuHepMC*.so' | head -1)" "$prefix/nuisance2/python/3.11/"
+
+git clone -q "$repo3" nuisance3
+git -C nuisance3 checkout -q --detach "$sha3"
+source "$prefix/nuisance2/setup.sh"
+export NUISANCE=$prefix/nuisance2
+cmake -S nuisance3 -B b-nuisance3 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix/nuisance3" \
+    -DNUISANCE_LEGACY_INTERFACE=ON -DNUISANCE_ENABLE_TESTS=OFF
+cmake --build b-nuisance3 -j "$jobs"
+cmake --install b-nuisance3 >/dev/null
+
+printf '{"nuisance2": {"repo": "%s", "sha": "%s", "patches": "%s"}, "nuisance3": {"repo": "%s", "sha": "%s"}, "hepmc3": "3.3.1"}\n' \
+    "$repo2" "$sha2" "${applied[*]}" "$repo3" "$sha3" >"$prefix/versions.json"
+
+# Only a build that both versions work in becomes the current one.
+set +e
+source "$hpc/nuisance-env.sh" "$name"
+set -e
+command -v nuiscomp
+! ldd "$(command -v nuiscomp)" | grep 'not found'
+python3 -c 'import pyNuHepMC, pyNUISANCE; print("pyNUISANCE:", pyNUISANCE.__file__)'
+ln -sfn "$name" "$root/$flavour"
+echo "Installed $prefix"

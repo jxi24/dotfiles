@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Merge the NuHepMC (HepMC3 ASCII) files of one run into a single file, with
+the right cross section.
+
+  merge-nuhepmc <output> <input> [<input> ...]      inputs may be .gz
+  merge-nuhepmc --check <input> [<input> ...]       does this need merging?
+                                                    exit 0: yes, 1: no
+
+NUISANCE reads one file per sample, and takes the cross section from the last
+event's running estimate (convention E.C.4). Files joined as they are leave it
+with the last part's estimate, so each event's GenCrossSection line is rewritten
+with the estimate over every event so far: sum of weights / attempted events.
+
+A file that was already joined without this is corrected too: its attempted or
+accepted count goes back down where each part starts. So
+
+  merge-nuhepmc fixed.hepmc joined.hepmc
+
+repairs one. The inputs must be the same run with different seeds: same
+conventions, units, beams and processes.
+"""
+import gzip
+import os
+import sys
+
+XS = "A 0 GenCrossSection "
+END = "HepMC::Asciiv3-END_EVENT_LISTING"
+KEEP = ("NuHepMC.Conventions", "NuHepMC.Units.", "NuHepMC.FluxAveragedTotalCrossSection")
+
+
+def opened(path):
+    return gzip.open(path, "rt") if path.endswith(".gz") else open(path)
+
+
+def needs_merging(paths):
+    if len(paths) > 1:
+        return True
+    last = (0, 0)
+    with opened(paths[0]) as f:
+        for line in f:
+            if line.startswith(XS):
+                v = line[len(XS):].split()
+                counts = (int(v[2]), int(v[3]))
+                if counts[0] < last[0] or counts[1] < last[1]:
+                    return True
+                last = counts
+    return False
+
+
+class Totals:
+    """Sums over the parts already finished, and the part being read."""
+
+    def __init__(self):
+        self.done_sum = self.done_tried = 0.0
+        self.part_sum = self.part_tried = 0.0
+        self.last = (0, 0)
+        self.parts = 0
+
+    def close_part(self):
+        if self.part_tried:
+            self.done_sum += self.part_sum
+            self.done_tried += self.part_tried
+            self.parts += 1
+        self.part_sum = self.part_tried = 0.0
+        self.last = (0, 0)
+
+    def add(self, path, line, events):
+        """The merged GenCrossSection line for this event."""
+        # xsec, error, accepted, attempted, then any per-weight values
+        v = line[len(XS):].split()
+        xsec, counts = float(v[0]), (int(v[2]), int(v[3]))
+        if counts[1] <= 0:
+            sys.exit(f"{path}: no attempted-event count in GenCrossSection, so it can't be merged")
+        if counts[0] < self.last[0] or counts[1] < self.last[1]:
+            self.close_part()
+        self.last = counts
+        self.part_sum, self.part_tried = xsec * counts[1], counts[1]
+        tried = self.done_tried + self.part_tried
+        v[0] = f"{(self.done_sum + self.part_sum) / tried:.8e}"
+        v[2], v[3] = str(events), str(int(tried))
+        if len(v) > 4:
+            v[4] = v[0]
+        return XS + " ".join(v) + "\n"
+
+
+def main(out_path, paths):
+    if any(os.path.exists(out_path) and os.path.samefile(out_path, p) for p in paths):
+        sys.exit("The output can't be one of the inputs.")
+    first_key = None
+    totals = Totals()
+    total = 0
+    sum_weights = 0.0
+    with open(out_path + ".part", "w", buffering=1 << 20) as out:
+        for path in paths:
+            header, in_header, running = [], True, False
+            events = 0
+            held = []  # the event's lines up to its cross section
+            with opened(path) as f:
+                for line in f:
+                    if line.startswith(END):
+                        break
+                    if line.startswith("E "):
+                        if in_header:
+                            in_header = False
+                            key = sorted(h for h in header if h.startswith("A ") and h[2:].startswith(KEEP))
+                            conventions = next((h.split()[2:] for h in key if "Conventions" in h), [])
+                            if "E.C.4" not in conventions and "G.C.2" not in conventions:
+                                sys.exit(f"{path}: signals neither E.C.4 nor G.C.2, so its cross section can't be merged")
+                            if first_key is None:
+                                first_key = key
+                                out.writelines(header)
+                            elif key != first_key:
+                                sys.exit(f"{path}: its conventions, units or cross section differ from {paths[0]}")
+                            running = "E.C.4" in conventions
+                        if held:
+                            sys.exit(f"{path}: event {events} has no GenCrossSection")
+                        events += 1
+                        if running:
+                            held = [line]
+                            continue
+                    elif in_header:
+                        header.append(line)
+                        continue
+                    elif held:
+                        if line.startswith("W "):
+                            sum_weights += float(line.split()[1])
+                        if not line.startswith(XS):
+                            held.append(line)
+                            continue
+                        line = totals.add(path, line, total + events)
+                        # Keep event numbers unique across the parts.
+                        _, number, rest = held[0].split(" ", 2)
+                        held[0] = f"E {int(number) + int(totals.done_tried)} {rest}"
+                        out.writelines(held)
+                        held = []
+                    out.write(line)
+            if not events:
+                sys.exit(f"{path}: no events")
+            if held:
+                sys.exit(f"{path}: the last event has no GenCrossSection")
+            total += events
+            if running:
+                print(f"  {path}: {events} events, its last estimate {totals.part_sum / totals.part_tried:.6g}")
+            else:
+                print(f"  {path}: {events} events")
+            totals.close_part()
+        out.write(END + "\n\n")
+    if totals.done_tried:
+        print(f"{out_path}: {total} events from {totals.parts} parts, cross section {totals.done_sum / totals.done_tried:.6g}")
+        if abs(sum_weights / totals.done_sum - 1) > 1e-4:
+            print(f"Warning: sum of weights / attempted events is {sum_weights / totals.done_tried:.6g}, which should be the same.")
+    else:
+        print(f"{out_path}: {total} events")
+    os.replace(out_path + ".part", out_path)
+
+
+if len(sys.argv) < 3:
+    sys.exit(__doc__)
+if sys.argv[1] == "--check":
+    sys.exit(0 if needs_merging(sys.argv[2:]) else 1)
+main(sys.argv[1], sys.argv[2:])

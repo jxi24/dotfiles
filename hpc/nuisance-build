@@ -1,0 +1,69 @@
+#!/bin/bash
+# Build NUISANCE 2 and 3 on the cluster as a SLURM job, from the current commit
+# of their branches. Run it again to update. Prints the job id, or "up-to-date".
+#
+#   nuisance-build [options] [main|ub]
+#     main       NUISANCEMC/nuisance main (default)
+#     ub         MicroBooNE's fork (uboone/nuisance feature/ub-samples), with the
+#                patches in nuisance/patches-ub; it has the CC1p 2023, CC0piNp
+#                2025 and CC0pi2p 2022 samples that main doesn't
+#                (both get NUISANCEMC/nuisance3 main)
+#     -2 REF     another NUISANCE 2 branch, tag or full commit id
+#     -3 REF     another NUISANCE 3 branch, tag or full commit id
+#     -n         only say what's installed and what's current
+#     -f         build even when it's up to date
+#     -A ACCOUNT, -c CPUS (16), -t TIME (02:00:00), -m MEM (32G)
+#
+# Each build is its own folder, ~/hepsoft/nuisance/<flavour>-<date>-n2.<commit>-
+# n3.<commit>, with versions.json; ~/hepsoft/nuisance/<flavour> links to the
+# newest that worked. Going back is a matter of moving the link.
+
+set -euo pipefail
+here=$(dirname "$(realpath "$0")")
+account="" cpus=16 time=02:00:00 mem=32G ref2="" ref3=main check=false force=false
+while getopts "2:3:A:c:t:m:nfh" opt; do
+    case $opt in
+    2) ref2=$OPTARG ;; 3) ref3=$OPTARG ;; A) account=$OPTARG ;; c) cpus=$OPTARG ;;
+    t) time=$OPTARG ;; m) mem=$OPTARG ;; n) check=true ;; f) force=true ;;
+    *) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    esac
+done
+shift $((OPTIND - 1))
+flavour=${1:-main}
+repo3=https://github.com/NUISANCEMC/nuisance3.git
+case $flavour in
+main) repo2=https://github.com/NUISANCEMC/nuisance.git ref2=${ref2:-main} patches="" ;;
+ub) repo2=https://github.com/uboone/nuisance.git ref2=${ref2:-feature/ub-samples} patches=$here/nuisance/patches-ub ;;
+*) echo "Unknown flavour $flavour (main or ub)" >&2; exit 1 ;;
+esac
+
+# A branch or tag's commit; a full commit id stands for itself.
+resolve() {
+    [[ $2 =~ ^[0-9a-f]{40}$ ]] && { echo "$2"; return; }
+    local sha
+    sha=$(git ls-remote "$1" "refs/heads/$2" "refs/tags/$2" "refs/tags/$2^{}" | tail -1 | cut -f1)
+    [[ -n $sha ]] || { echo "No branch or tag $2 in $1 (commits need all 40 characters)" >&2; return 1; }
+    echo "$sha"
+}
+sha2=$(resolve "$repo2" "$ref2")
+sha3=$(resolve "$repo3" "$ref3")
+version=n2.${sha2:0:8}-n3.${sha3:0:8}
+root=$HOME/hepsoft/nuisance
+installed=$(readlink "$root/$flavour" || true)
+if $check; then
+    echo "Installed: ${installed:-none}"
+    echo "Current:   $version"
+    exit
+fi
+[[ $installed == *"$version" ]] && ! $force && { echo up-to-date; exit; }
+
+[[ -n ${SCRATCH:-} ]] || { echo "\$SCRATCH isn't set." >&2; exit 1; }
+name=$flavour-$(date +%Y%m%d-%H%M)-$version
+mkdir -p "$root/logs"
+[[ -n $account ]] || account=$(~/.dotfiles/hpc/pick-account)
+args=(--parsable --comment=log=no --job-name="build-nuisance-$flavour" --time="$time" --cpus-per-task="$cpus"
+      --mem="$mem" --output="$root/logs/$name.log")
+[[ -n $account ]] && args+=(--account="$account")
+echo "Building $name; log in $root/logs" >&2
+sbatch "${args[@]}" "$here/nuisance/build-job" "$here" "$root" "$flavour" "$name" "$repo2" "$sha2" "$repo3" "$sha3" "$patches"
+~/.dotfiles/hpc/slurm-wake

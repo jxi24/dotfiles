@@ -1,0 +1,77 @@
+#!/bin/bash
+# Compare a pipeline run with data in NUISANCE, as its analysis step:
+#   icer-submit -n 20 -a 'run-nuisance MicroBooNE_CC1Mu1p_XSec_1DDeltaPT_nu' run.yml
+#   icer-submit -n 20 -a 'run-nuisance -p ~/analysis/compare.py' run.yml
+#
+#   run-nuisance [options] <sample>...     NUISANCE 2 (nuiscomp) for each sample;
+#                                          writes plots/<sample>.root and .png
+#   run-nuisance [options] -p <script.py> [args]
+#                                          a Python script that uses pyNUISANCE
+#                                          (NUISANCE 3)
+#   run-nuisance [-V ub] -l [pattern]      list the samples
+#     -V NAME    which build: main (default), ub (MicroBooNE's samples), or a
+#                folder in ~/hepsoft/nuisance; see nuisance-build
+#     -f FILE    event file; repeat for several (default: $EVENT_FILES)
+#     -o DIR     output folder (default: plots)
+#     -n N       read at most N events (nuiscomp)
+#     -k         keep the merged event file
+#
+# NUISANCE reads one file, so the run's event files are merged first, with their
+# cross section recomputed (see nuisance/merge-nuhepmc); a single file that was
+# joined without doing that is corrected the same way. A script finds the
+# merged file in $EVENT_FILES, and should write to $PLOTS.
+
+set -eo pipefail
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+hpc=$(dirname "$(realpath "$0")")
+files=() out=plots max="" script="" list=false keep=false build=main
+while getopts "V:f:o:n:p:lkh" opt; do
+    case $opt in
+    V) build=$OPTARG ;; f) files+=("$OPTARG") ;; o) out=$OPTARG ;; n) max=$OPTARG ;;
+    p) script=$(realpath "$OPTARG"); break ;; # the rest is for the script
+    l) list=true ;; k) keep=true ;;
+    *) usage ;;
+    esac
+done
+shift $((OPTIND - 1))
+$list || [[ -n $script || $# -gt 0 ]] || usage
+set +e # module and setup scripts don't expect -e
+source "$hpc/nuisance-env.sh" "$build" || exit 1
+set -e
+
+if $list; then
+    nuissamples 2>/dev/null | { if [[ -n ${1:-} ]]; then grep -i -- "$1"; else cat; fi; }
+    exit
+fi
+((${#files[@]})) || read -ra files <<<"${EVENT_FILES:-}"
+((${#files[@]})) || { echo "No event files: set EVENT_FILES or use -f."; exit 1; }
+mkdir -p "$out"
+out=$(realpath "$out")
+echo "NUISANCE: $NUISANCE_HOME"
+cp "$NUISANCE_HOME/versions.json" "$out/nuisance-versions.json"
+
+events=$(realpath "${files[0]}")
+if "$hpc/nuisance/merge-nuhepmc" --check "${files[@]}"; then
+    events=$(mktemp "$PWD/merged-XXXXXX.hepmc")
+    $keep || trap 'rm -f "${events:?}" "${events:?}.part"' EXIT
+    "$hpc/nuisance/merge-nuhepmc" "$events" "${files[@]}"
+fi
+
+if [[ -n $script ]]; then
+    EVENT_FILES=$events RUN_DIR=${RUN_DIR:-$PWD} PLOTS=$out python3 "$script" "$@"
+    exit
+fi
+
+roots=()
+for sample in "$@"; do
+    echo "== $sample"
+    card=${out:?}/${sample:?}.card.xml
+    root=${out:?}/${sample:?}.root
+    printf '<nuisance>\n  <sample name="%s" input="NuHepMC:%s" />\n</nuisance>\n' "$sample" "$events" >"$card"
+    # nuiscomp exits 0 even when it aborts, so check that it wrote a new file.
+    started=$(mktemp)
+    nuiscomp -c "$card" -o "$root" ${max:+-n "$max"} || true
+    [[ -s $root && $root -nt $started ]] || { echo "nuiscomp wrote nothing for $sample"; exit 1; }
+    roots+=("$root")
+done
+python3 "$hpc/nuisance/plot-nuiscomp.py" "$out" "${roots[@]}"

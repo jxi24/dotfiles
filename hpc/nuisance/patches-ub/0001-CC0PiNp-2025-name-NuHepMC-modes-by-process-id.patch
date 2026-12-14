@@ -1,0 +1,45 @@
+From: Josh Isaacson
+Subject: [PATCH] MicroBooNE CC0PiNp 2025: name NuHepMC modes by process id
+
+The sample builds its own TrueModeStack without the NuHepMC process-id
+definitions that Measurement1D passes, so a NuHepMC input (e.g. ACHILLES,
+process ids 0, 200-300, 401/402) has every event filed under UNDEFINED.
+Mirror Measurement1D and pass nuhepmc_inputhandler->fprocids.
+---
+--- a/src/MicroBooNE/MicroBooNE_BNB_NumuCC0PiNp_2025_XSec_nu.cxx
++++ b/src/MicroBooNE/MicroBooNE_BNB_NumuCC0PiNp_2025_XSec_nu.cxx
+@@ -21,6 +21,10 @@
+ 
+ #include "InteractionModes.h"
+ #include "MicroBooNEBlockHandler.h"
++
++#ifdef NuHepMC_ENABLED
++#include "NuHepMCInputHandler.h"
++#endif
+ #include "MicroBooNE_BNB_NumuCC0PiNp_2025_XSec_nu.h"
+ #include "TMatrixD.h"
+ 
+@@ -279,8 +283,21 @@
+   fMCFine->Reset();
+ 
+   // Set up the MC modes histogram
+-  fMCHist_Modes = new TrueModeStack( (fSettings.GetName() + "_MODES").c_str(),
+-    "True Channels", fMCHist );
++  // Mirror Measurement1D: a NuHepMC input (e.g. ACHILLES) labels events by
++  // its own process ids, which are not NEUT modes and would otherwise all be
++  // filed under UNDEFINED.
++#ifdef NuHepMC_ENABLED
++  auto nuhepmc_inputhandler = dynamic_cast< NuHepMCInputHandler* >( fInput );
++  if ( nuhepmc_inputhandler ) {
++    fMCHist_Modes = new TrueModeStack( (fSettings.GetName() + "_MODES").c_str(),
++      "True Channels", fMCHist, nuhepmc_inputhandler->fprocids );
++  } else {
++#endif
++    fMCHist_Modes = new TrueModeStack( (fSettings.GetName() + "_MODES").c_str(),
++      "True Channels", fMCHist );
++#ifdef NuHepMC_ENABLED
++  }
++#endif
+   fMCHist_Modes->SetTitleX( fDataHist->GetXaxis()->GetTitle() );
+   fMCHist_Modes->SetTitleY( fDataHist->GetYaxis()->GetTitle() );
+   this->SetAutoProcessTH1( fMCHist_Modes, kCMD_Reset, kCMD_Norm, kCMD_Write );
