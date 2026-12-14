@@ -1,11 +1,63 @@
+-- One-off args for a single generate/build; split on whitespace, so "" gives {} (not {""}).
 local function get_args()
-    local args = {}
-    return vim.split(vim.fn.input("CMake args: ", table.concat(args, " ")), " ")
+    return vim.split(vim.fn.input("CMake args: "), "%s+", { trimempty = true })
+end
+
+-- `cmake --build` runs the compiler in the build dir, so paths it prints relative to
+-- that dir (generated files, _deps, Ninja's own lines) are relative to it. cmake-tools
+-- fills the quickfix list line by line from nvim's cwd (the project root), so those
+-- entries point at the wrong files. When a build fails, read its output again from
+-- the build dir; the buffers it makes keep their absolute paths after cd-ing back.
+local function resolve_build_errors()
+    local qf = require("cmake-tools.quickfix")
+    local run = qf.run
+    qf.run = function(cmd, env_script, env, args, cwd, opts, on_exit, on_output)
+        if args[1] ~= "--build" then
+            return run(cmd, env_script, env, args, cwd, opts, on_exit, on_output)
+        end
+        local lines = {}
+        local function collect(data, err)
+            table.insert(lines, err or data)
+            if on_output then
+                on_output(data, err)
+            end
+        end
+        local function done(code)
+            local dir = require("cmake-tools").get_build_directory()
+            if code ~= 0 and dir then
+                table.insert(lines, "Exited with code " .. code)
+                local title = vim.fn.getqflist({ title = 1 }).title
+                local ei = vim.o.eventignore
+                vim.o.eventignore = "all"
+                local prev = vim.fn.chdir(tostring(dir))
+                pcall(vim.fn.setqflist, {}, "r", { title = title, lines = lines })
+                if prev ~= "" then
+                    vim.fn.chdir(prev)
+                end
+                vim.o.eventignore = ei
+                -- Entries parsed in another dir keep the file name as written (../../x.cc)
+                -- for display; set them again by buffer so the window shows the real path.
+                local items = vim.fn.getqflist()
+                for _, it in ipairs(items) do
+                    it.module = nil
+                end
+                vim.fn.setqflist({}, "r", { title = title, items = items })
+            end
+            if on_exit then
+                on_exit(code)
+            end
+        end
+        return run(cmd, env_script, env, args, cwd, opts, done, collect)
+    end
 end
 
 return {
     {
         "Civitasv/cmake-tools.nvim",
+        config = function(_, opts)
+            require("cmake-tools").setup(opts)
+            resolve_build_errors()
+        end,
         -- With CMake[User]Presets.json (cmake-presets adds Debug / Release / RelWithDebInfo)
         -- the build folder is the preset's, build/<Type>; without, the same layout here.
         opts = {
@@ -48,6 +100,9 @@ return {
                 desc = "Select Build Type (preset)",
             },
             { "<leader>cT", "<cmd>CMakeSelectTarget<cr>", desc = "Select Build Target" },
+            -- Per-project settings, saved in cmake-tools' session for this cwd: set
+            -- generate_options = { "-DFOO=ON" } for -D flags used on every generate.
+            { "<leader>cs", "<cmd>CMakeSettings<cr>", desc = "Project Settings" },
             {
                 "<leader>cG",
                 function()
